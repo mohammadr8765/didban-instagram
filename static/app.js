@@ -2,8 +2,11 @@ const $ = (s) => document.querySelector(s);
 const list = $("#accounts");
 const chipsEl = $("#cats");
 const checkBtn = $("#checkBtn");
+const cancelBtn = $("#cancelBtn");
 const READ_KEY = "didban_read_v1";
 const CAT_KEY = "didban_cat_v1";
+const CHK_KEY = "didban_checked_v1";
+const nf = new Intl.NumberFormat("fa-IR");
 let installPrompt = null;
 let accountsCache = [];
 let lastData = null;
@@ -12,12 +15,15 @@ let categories = {};
 let selectedCat = "all";
 let viewMode = "list";
 let lastCheckIso = null;
+let fullChecking = false;
 let catChecking = false;
-const CHK_KEY = "didban_checked_v1";
+let pendKind = null;
+let pendLeft = 0;
+let pendTimer = null;
+try { selectedCat = localStorage.getItem(CAT_KEY) || "all"; } catch {}
 const catBar = document.createElement("div");
 catBar.className = "catbar hidden";
 chipsEl.insertAdjacentElement("afterend", catBar);
-try { selectedCat = localStorage.getItem(CAT_KEY) || "all"; } catch {}
 
 function loadRead() {
   try { return JSON.parse(localStorage.getItem(READ_KEY) || "null"); } catch { return null; }
@@ -38,34 +44,35 @@ function latestTs(a) {
 function isNewAcc(a) {
   return latestTs(a) > readMapNow[a.username];
 }
-function elapsedText() {
-  if (!lastCheckIso) return "";
-  const ms = Date.now() - Date.parse(lastCheckIso);
+function dateOnly(value) {
+  const d = new Date(value);
+  return Number.isNaN(d.getTime()) ? "نامشخص" : d.toLocaleString("fa-IR", {dateStyle:"short", timeStyle:"short"});
+}
+function timeText(value) {
+  if (!value) return "هنوز بررسی نشده";
+  return "آخرین بررسی: " + dateOnly(value);
+}
+function elapsedSince(iso) {
+  if (!iso) return "";
+  const ms = Date.now() - Date.parse(iso);
   if (Number.isNaN(ms) || ms < 0) return "";
   const totalMin = Math.floor(ms / 60000);
   const h = Math.floor(totalMin / 60);
   const m = totalMin % 60;
-  const nf = new Intl.NumberFormat("fa-IR");
   if (totalMin < 1) return "همین الان بررسی شده";
-  if (h === 0) return nf.format(m) + " دقیقه از آخرین بررسی گذشته";
-  return nf.format(h) + " ساعت و " + nf.format(m) + " دقیقه از آخرین بررسی گذشته";
+  return (h === 0 ? nf.format(m) + " دقیقه" : nf.format(h) + " ساعت و " + nf.format(m) + " دقیقه") + " از آخرین بررسی گذشته";
 }
 function updateElapsed() {
   const el = $("#elapsed");
-  if (el) el.textContent = elapsedText();
-}
-function timeText(value) {
-  if (!value) return "هنوز بررسی نشده";
-  const d = new Date(value);
-  if (Number.isNaN(d.getTime())) return "زمان نامشخص";
-  return "آخرین بررسی: " + d.toLocaleString("fa-IR", {dateStyle:"short", timeStyle:"short"});
+  if (el) el.textContent = elapsedSince(lastCheckIso);
+  const ce = $("#catElapsed");
+  if (ce) ce.textContent = elapsedSince(selectedCat !== "all" && categories[selectedCat] ? catLastIso(categories[selectedCat]) : null);
 }
 function escapeHtml(s) {
   return String(s ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
 }
 function toast(message) {
-  const el = $("#toast"); el.textContent = message; el.classList.add("show");
-  setTimeout(() => el.classList.remove("show"), 3000);
+  if (window.Didban) Didban.toast(message);
 }
 function avatarHtml(a) {
   const letter = escapeHtml((a.username || "?").charAt(0).toUpperCase());
@@ -78,7 +85,7 @@ function cardHtml(a) {
   const isNew = isNewAcc(a);
   const isError = a.status === "error";
   const detail = isError ? "بررسی ناموفق بود؛ بعداً دوباره امتحان کن." :
-    (a.latest ? ("آخرین محتوای قابل‌شناسایی: " + timeText(a.latest.date_utc)) :
+    (a.latest ? ("آخرین محتوای قابل‌شناسایی: " + dateOnly(a.latest.date_utc)) :
      (a.initialized ? "محتوای قابل‌شناسایی پیدا نشد." : "در انتظار بررسی اولیه…"));
   return `<article class="account ${isNew ? "is-new" : ""}">
     <span class="status-dot ${isNew ? "new" : (isError ? "error" : "")}" title="${isNew ? "محتوای جدید" : (isError ? "خطای بررسی" : "بدون مورد جدید")}"></span>
@@ -93,39 +100,11 @@ function cardHtml(a) {
     </div>
   </article>`;
 }
-function typeLabel(t) {
-  const x = String(t || "").toLowerCase();
-  if (x === "video") return "ویدیو";
-  if (x === "sidecar") return "آلبوم";
-  return "";
-}
-function tileHtml(a) {
-  const l = a.latest;
-  const src = l.thumb_data || l.thumb_url;
-  const img = src
-    ? `<img class="thumb" src="${escapeHtml(src)}" alt="" loading="lazy" onerror="this.remove()">`
-    : "";
-  const badge = typeLabel(l.typename);
-  return `<a class="tile" href="${escapeHtml(l.url)}" target="_blank" rel="noopener noreferrer" title="${escapeHtml(l.caption || "")}">
-    <div class="ph">${escapeHtml((a.username || "?").charAt(0).toUpperCase())}</div>
-    ${img}
-    ${isNewAcc(a) ? '<span class="dot"></span>' : ""}
-    ${badge ? `<span class="badge">${badge}</span>` : ""}
-    <div class="shade">@${escapeHtml(a.username)}</div>
-  </a>`;
-}
 function gridHtml(shown) {
-  const withPost = shown
-    .filter(a => a.latest && a.latest.url)
-    .sort((a, b) => String(b.latest.date_utc || "").localeCompare(String(a.latest.date_utc || "")));
-  const missing = shown.length - withPost.length;
-  if (!withPost.length) {
-    return '<div class="empty">هنوز پستی برای نمایش ثبت نشده. بعد از «بررسی دوباره» یا پست جدید پیج‌ها اینجا میاد.</div>';
-  }
-  const note = missing > 0
-    ? `<p class="note">${new Intl.NumberFormat("fa-IR").format(missing)} پیج از این دسته هنوز پستی ثبت‌شده ندارن.</p>`
-    : "";
-  return withPost.map(tileHtml).join("") + note;
+  if (!window.Tiles) return '<div class="empty">نمایش پست‌ها در دسترس نیست.</div>';
+  const r = Tiles.build(shown);
+  const empty = r.count ? "" : '<div class="empty">هنوز پستی برای نمایش نیست. بعد از «بررسی دوباره» یا پست جدید پیج‌ها اینجا میاد.</div>';
+  return r.html + empty + Tiles.notes(r);
 }
 async function loadCategories() {
   try {
@@ -139,6 +118,39 @@ async function loadCategories() {
   } catch {
     return categories;
   }
+}
+function catLastIso(users) {
+  const names = new Set((lastData ? lastData.accounts : []).map(a => a.username.toLowerCase()));
+  const chk = loadChecked();
+  let oldest = null;
+  users.forEach(u => {
+    const k = String(u).toLowerCase();
+    const t = chk[k];
+    if (names.has(k) && t && (!oldest || Date.parse(t) < Date.parse(oldest))) oldest = t;
+  });
+  return oldest;
+}
+function renderCatBar() {
+  if (selectedCat === "all" || !categories[selectedCat]) {
+    catBar.classList.add("hidden");
+    catBar.innerHTML = "";
+    return;
+  }
+  const users = categories[selectedCat];
+  const iso = catLastIso(users);
+  const busy = fullChecking || catChecking || !!pendKind;
+  let label = "بررسی دوباره‌ی همین دسته";
+  let cancel = "";
+  if (catChecking) label = "در حال بررسی…";
+  else if (pendKind === "cat") {
+    label = `شروع در ${nf.format(pendLeft)}…`;
+    cancel = '<button id="catCancelBtn" class="catcancel" type="button">لغو</button>';
+  }
+  catBar.classList.remove("hidden");
+  catBar.innerHTML = `<div class="catrow"><button id="catCheckBtn" class="catcheck" type="button"${busy ? " disabled" : ""}>${label}</button>${cancel}<span class="catinfo">${nf.format(users.length)} پیج</span></div>` +
+    `<div class="catlast">${iso ? "آخرین بررسی این دسته: " + dateOnly(iso) : "این دسته هنوز بررسی نشده"}</div>` +
+    '<div class="catelapsed" id="catElapsed"></div>';
+  updateElapsed();
 }
 function render() {
   if (!lastData) return;
@@ -162,15 +174,7 @@ function render() {
       return `<button class="chip ${c.key === selectedCat ? "on" : ""}" data-cat="${escapeHtml(c.key)}" type="button">${escapeHtml(c.label)}${hasNew ? '<span class="chip-dot"></span>' : ""}${c.key === selectedCat ? `<span class="chip-ic">${viewMode === "grid" ? "▦" : "☰"}</span>` : ""}</button>`;
     }).join("");
   }
-
-  if (selectedCat !== "all" && categories[selectedCat]) {
-    const n = new Intl.NumberFormat("fa-IR").format(categories[selectedCat].length);
-    catBar.classList.remove("hidden");
-    catBar.innerHTML = `<button id="catCheckBtn" class="catcheck" type="button"${catChecking ? " disabled" : ""}>${catChecking ? "در حال بررسی…" : "بررسی دوباره‌ی همین دسته"}</button><span class="catinfo">${n} پیج</span>`;
-  } else {
-    catBar.classList.add("hidden");
-    catBar.innerHTML = "";
-  }
+  renderCatBar();
 
   const sel = chips.find(c => c.key === selectedCat) || chips[0];
   const shown = sel.users ? accs.filter(a => sel.users.has(a.username.toLowerCase())) : accs;
@@ -184,6 +188,10 @@ function render() {
   } else {
     list.innerHTML = shown.map(cardHtml).join("");
   }
+}
+function refreshState() {
+  readMapNow = loadRead() || {};
+  render();
 }
 async function loadStatus() {
   try {
@@ -213,7 +221,7 @@ async function loadStatus() {
     categories = await loadCategories();
     lastData = data;
 
-    $("#accountCount").textContent = new Intl.NumberFormat("fa-IR").format(data.accounts.length);
+    $("#accountCount").textContent = nf.format(data.accounts.length);
     $("#lastCheck").textContent = data.last_check ? timeText(data.last_check) : "هنوز بررسی اولیه انجام نشده";
     lastCheckIso = data.last_check || null;
     updateElapsed();
@@ -224,9 +232,70 @@ async function loadStatus() {
     list.innerHTML = '<div class="empty">سرور در دسترس نیست. مطمئن شو برنامه روی رایانه/سرور اجراست.</div>';
   }
 }
-async function checkCategory() {
-  if (catChecking || selectedCat === "all" || !categories[selectedCat]) return;
-  const users = categories[selectedCat].slice();
+
+// ---- checks (with a short "undo" countdown so an accidental tap costs nothing) ----
+function refreshButtons() {
+  const all = pendKind === "all";
+  checkBtn.disabled = fullChecking || catChecking || !!pendKind;
+  checkBtn.textContent = fullChecking ? "در حال بررسی…" : (all ? `شروع در ${nf.format(pendLeft)}…` : "بررسی دوباره");
+  cancelBtn.classList.toggle("hidden", !all);
+  renderCatBar();
+}
+function beginCountdown(kind, run) {
+  if (pendKind || fullChecking || catChecking) return;
+  pendKind = kind;
+  pendLeft = 5;
+  refreshButtons();
+  pendTimer = setInterval(() => {
+    pendLeft -= 1;
+    if (pendLeft <= 0) {
+      clearInterval(pendTimer);
+      pendKind = null;
+      refreshButtons();
+      run();
+    } else {
+      refreshButtons();
+    }
+  }, 1000);
+}
+function cancelPending(silent) {
+  if (!pendKind) return;
+  clearInterval(pendTimer);
+  pendKind = null;
+  refreshButtons();
+  if (!silent) toast("بررسی لغو شد؛ چیزی ارسال نشد.");
+}
+async function postCheck(body) {
+  const r = await fetch("/api/check", {
+    method: "POST",
+    headers: {"Content-Type": "application/json"},
+    body: JSON.stringify(body)
+  });
+  if (!r.ok) throw new Error("check");
+  return r.json();
+}
+async function runFull() {
+  fullChecking = true;
+  refreshButtons();
+  try {
+    const body = {};
+    if (window.Didban) {
+      const last = Didban.lastCheck();
+      if (last) body.since_iso = last;
+    }
+    const res = await postCheck(body);
+    toast(res.errors > 0 ? "بررسی انجام شد ولی بعضی پیج‌ها بررسی نشدند." : "بررسی تمام شد؛ وضعیت فهرست به‌روز شد.");
+    await loadStatus();
+  } catch {
+    toast("بررسی انجام نشد. ممکن است اینستاگرام درخواست را محدود کرده باشد.");
+  } finally {
+    fullChecking = false;
+    refreshButtons();
+  }
+}
+async function checkCategory(cat) {
+  if (!categories[cat]) return;
+  const users = categories[cat].slice();
   const checked = loadChecked();
   let oldest = null;
   users.forEach(u => {
@@ -236,54 +305,33 @@ async function checkCategory() {
   const body = { usernames: users };
   if (oldest) body.since_iso = oldest;
   catChecking = true;
-  render();
+  refreshButtons();
   try {
-    const r = await fetch("/api/check", {
-      method: "POST",
-      headers: {"Content-Type": "application/json"},
-      body: JSON.stringify(body)
-    });
-    if (!r.ok) throw new Error("check");
-    const res = await r.json();
+    const res = await postCheck(body);
     toast(res.errors > 0 ? "بررسی انجام شد ولی بعضی پیج‌ها بررسی نشدند." : "بررسی این دسته تمام شد.");
     await loadStatus();
   } catch {
     toast("بررسی این دسته انجام نشد.");
   } finally {
     catChecking = false;
-    render();
+    refreshButtons();
   }
 }
+
+checkBtn.addEventListener("click", () => beginCountdown("all", runFull));
+cancelBtn.addEventListener("click", () => cancelPending(false));
 catBar.addEventListener("click", (e) => {
-  if (e.target.closest("#catCheckBtn")) checkCategory();
-});
-checkBtn.addEventListener("click", async () => {
-  checkBtn.disabled = true; checkBtn.textContent = "در حال بررسی…";
-  try {
-    const body = {};
-    if (window.Didban) {
-      const last = Didban.lastCheck();
-      if (last) body.since_iso = last;
-    }
-    const r = await fetch("/api/check", {
-      method: "POST",
-      headers: {"Content-Type": "application/json"},
-      body: JSON.stringify(body)
-    });
-    if (!r.ok) throw new Error("check");
-    const res = await r.json();
-    toast(res.errors > 0 ? "بررسی انجام شد ولی بعضی پیج‌ها بررسی نشدند." : "بررسی تمام شد؛ وضعیت فهرست به‌روز شد.");
-    await loadStatus();
-  } catch {
-    toast("بررسی انجام نشد. ممکن است اینستاگرام درخواست را محدود کرده باشد.");
-  } finally {
-    checkBtn.disabled = false; checkBtn.textContent = "بررسی دوباره";
+  if (e.target.closest("#catCancelBtn")) { cancelPending(false); return; }
+  if (e.target.closest("#catCheckBtn")) {
+    const cat = selectedCat;
+    beginCountdown("cat", () => checkCategory(cat));
   }
 });
 chipsEl.addEventListener("touchstart", (e) => e.stopPropagation(), {passive: true});
 chipsEl.addEventListener("click", (event) => {
   const btn = event.target.closest("[data-cat]");
   if (!btn) return;
+  if (pendKind === "cat") cancelPending(true);
   if (btn.dataset.cat === selectedCat) {
     viewMode = viewMode === "list" ? "grid" : "list";
   } else {
@@ -305,6 +353,7 @@ list.addEventListener("click", async (event) => {
   await loadStatus();
   toast("علامت محتوای جدید پاک شد.");
 });
+if (window.Tiles) Tiles.bind(list, () => accountsCache, refreshState);
 window.addEventListener("beforeinstallprompt", (e) => {
   e.preventDefault(); installPrompt = e; $("#installBtn").classList.remove("hidden");
 });
@@ -324,4 +373,3 @@ window.addEventListener("focus", updateElapsed);
 window.addEventListener("pageshow", updateElapsed);
 loadStatus();
 setInterval(loadStatus, 60000);
-  
