@@ -24,6 +24,7 @@ CHECK_INTERVAL = max(3600, int(os.getenv("CHECK_INTERVAL_SECONDS", "86400")))
 
 LOOKBACK = os.getenv("LOOKBACK", "2 days")
 MAX_POSTS_PER_PROFILE = int(os.getenv("MAX_POSTS_PER_PROFILE", "5"))
+BATCH_SIZE = max(5, int(os.getenv("BATCH_SIZE", "40")))
 
 AVATAR_DIR = APP_DIR / "static" / "avatars"
 
@@ -235,7 +236,20 @@ def remove_thumb(name):
         pass
 
 
-def check_profiles(lookback=None):
+def fetch_batches(usernames, lookback):
+    items, failed, last_exc = [], [], None
+    for i in range(0, len(usernames), BATCH_SIZE):
+        batch = usernames[i:i + BATCH_SIZE]
+        try:
+            items.extend(fetch_from_apify(batch, lookback=lookback))
+        except Exception as exc:
+            logger.exception("Batch %s failed", i // BATCH_SIZE + 1)
+            failed.extend(batch)
+            last_exc = exc
+    return items, failed, last_exc
+
+
+def check_profiles(lookback=None, only=None):
     if not check_lock.acquire(blocking=False):
         logger.warning("A profile check is already running")
         return None
@@ -243,17 +257,31 @@ def check_profiles(lookback=None):
         data = load_data()
         profiles = data.setdefault("profiles", {})
         usernames = accounts()
-        if lookback is None:
+        if only is not None:
+            usernames = [u for u in usernames if u.lower() in only]
+        elif lookback is None:
             lookback = lookback_since(data.get("last_check"))
 
         def finish(errors, successes, rate_limited=False):
-            data["last_check"] = now_utc()
-            data["last_error"] = "; ".join(errors) if errors else None
+            if only is None:
+                if successes > 0 and not errors:
+                    data["last_check"] = now_utc()
+                data["last_error"] = "; ".join(errors) if errors else None
             data["last_success_count"] = successes
             data["last_error_count"] = len(errors)
             data["rate_limited"] = rate_limited
             save_data(data)
             return data
+
+        def mark_error(names):
+            for u in names:
+                profiles[u] = {
+                    **profiles.get(u, {}),
+                    "username": u,
+                    "url": profile_url(u),
+                    "status": "error",
+                    "error": "بررسی ناموفق بود؛ جزئیات را در Render Logs ببینید.",
+                }
 
         if not APIFY_TOKEN:
             msg = "APIFY_TOKEN is not set in Render environment variables"
@@ -261,7 +289,9 @@ def check_profiles(lookback=None):
             return finish([msg], 0)
 
         try:
-            items = fetch_from_apify(usernames, lookback=lookback)
+            items, failed, exc = fetch_batches(usernames, lookback)
+            if usernames and len(failed) == len(usernames):
+                raise exc
         except urllib.error.HTTPError as exc:
             body = exc.read().decode("utf-8", errors="ignore")[:300]
             logger.error("Apify HTTP %s: %s", exc.code, body)
@@ -269,34 +299,12 @@ def check_profiles(lookback=None):
                 msg = "Apify credit is finished or access denied"
             else:
                 msg = f"Apify error {exc.code}"
-            for username in usernames:
-                old = profiles.get(username, {})
-                profiles[username] = {
-                    **old,
-                    "username": username,
-                    "url": profile_url(username),
-                    "status": "error",
-                    "error": "بررسی ناموفق بود؛ جزئیات را در Render Logs ببینید.",
-                    "checked_at": now_utc(),
-                }
+            mark_error(usernames)
             return finish([msg], 0)
         except Exception as exc:
             logger.exception("Apify request failed")
-            for username in usernames:
-                old = profiles.get(username, {})
-                profiles[username] = {
-                    **old,
-                    "username": username,
-                    "url": profile_url(username),
-                    "status": "error",
-                    "error": "بررسی ناموفق بود؛ جزئیات را در Render Logs ببینید.",
-                    "checked_at": now_utc(),
-                }
+            mark_error(usernames)
             return finish([f"{type(exc).__name__}: {str(exc)[:200]}"], 0)
-
-        if items:
-            logger.info("Apify returned %s items; first keys: %s",
-                        len(items), sorted(items[0].keys())[:20])
 
         by_user = {}
         error_items = 0
@@ -313,8 +321,12 @@ def check_profiles(lookback=None):
             if owner and item.get("shortCode"):
                 by_user.setdefault(owner, []).append(item)
 
+        failed_set = set(failed)
         for username in usernames:
             old = profiles.get(username, {})
+            if username in failed_set:
+                mark_error([username])
+                continue
             posts = by_user.get(username.lower(), [])
             posts.sort(key=lambda p: p.get("timestamp") or "", reverse=True)
 
@@ -367,7 +379,9 @@ def check_profiles(lookback=None):
         errors = []
         if error_items:
             errors.append(f"{error_items} profile(s) returned an error from Apify")
-        successes = len(usernames)
+        if failed:
+            errors.append(f"{len(failed)} profile(s) were not checked (batch failed)")
+        successes = len(usernames) - len(failed)
         logger.info("Check finished: %s profiles, %s errors", successes, len(errors))
         return finish(errors, successes)
     finally:
@@ -537,7 +551,12 @@ def api_status():
 def api_check():
     body = request.get_json(silent=True) or {}
     lookback = lookback_since(body.get("since_iso")) if body.get("since_iso") else None
-    data = check_profiles(lookback=lookback)
+    only = body.get("usernames")
+    if only is not None:
+        if not isinstance(only, list) or not only:
+            return jsonify({"ok": False, "message": "فهرست پیج‌ها نامعتبر است."}), 400
+        only = {str(u).lower() for u in only}
+    data = check_profiles(lookback=lookback, only=only)
     if data is None:
         return jsonify({
             "ok": False,
@@ -589,4 +608,4 @@ if __name__ == "__main__":
         host=os.getenv("HOST", "127.0.0.1"),
         port=int(os.getenv("PORT", "5000")),
         debug=False,
-    )
+)
