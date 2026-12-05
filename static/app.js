@@ -12,6 +12,11 @@ let categories = {};
 let selectedCat = "all";
 let viewMode = "list";
 let lastCheckIso = null;
+let catChecking = false;
+const CHK_KEY = "didban_checked_v1";
+const catBar = document.createElement("div");
+catBar.className = "catbar hidden";
+chipsEl.insertAdjacentElement("afterend", catBar);
 try { selectedCat = localStorage.getItem(CAT_KEY) || "all"; } catch {}
 
 function loadRead() {
@@ -19,6 +24,12 @@ function loadRead() {
 }
 function saveRead(map) {
   try { localStorage.setItem(READ_KEY, JSON.stringify(map)); } catch {}
+}
+function loadChecked() {
+  try { return JSON.parse(localStorage.getItem(CHK_KEY) || "{}") || {}; } catch { return {}; }
+}
+function saveChecked(map) {
+  try { localStorage.setItem(CHK_KEY, JSON.stringify(map)); } catch {}
 }
 function latestTs(a) {
   const t = a.latest && a.latest.date_utc ? Date.parse(a.latest.date_utc) : NaN;
@@ -152,6 +163,15 @@ function render() {
     }).join("");
   }
 
+  if (selectedCat !== "all" && categories[selectedCat]) {
+    const n = new Intl.NumberFormat("fa-IR").format(categories[selectedCat].length);
+    catBar.classList.remove("hidden");
+    catBar.innerHTML = `<button id="catCheckBtn" class="catcheck" type="button"${catChecking ? " disabled" : ""}>${catChecking ? "در حال بررسی…" : "بررسی دوباره‌ی همین دسته"}</button><span class="catinfo">${n} پیج</span>`;
+  } else {
+    catBar.classList.add("hidden");
+    catBar.innerHTML = "";
+  }
+
   const sel = chips.find(c => c.key === selectedCat) || chips[0];
   const shown = sel.users ? accs.filter(a => sel.users.has(a.username.toLowerCase())) : accs;
   const grid = viewMode === "grid" && shown.length > 0;
@@ -184,6 +204,12 @@ async function loadStatus() {
     });
     saveRead(readMap);
     readMapNow = readMap;
+    const chk = loadChecked();
+    data.accounts.forEach(a => {
+      const k = a.username.toLowerCase();
+      if (a.checked_at && (!chk[k] || Date.parse(a.checked_at) > Date.parse(chk[k]))) chk[k] = a.checked_at;
+    });
+    saveChecked(chk);
     categories = await loadCategories();
     lastData = data;
 
@@ -198,6 +224,39 @@ async function loadStatus() {
     list.innerHTML = '<div class="empty">سرور در دسترس نیست. مطمئن شو برنامه روی رایانه/سرور اجراست.</div>';
   }
 }
+async function checkCategory() {
+  if (catChecking || selectedCat === "all" || !categories[selectedCat]) return;
+  const users = categories[selectedCat].slice();
+  const checked = loadChecked();
+  let oldest = null;
+  users.forEach(u => {
+    const t = checked[String(u).toLowerCase()];
+    if (t && (!oldest || Date.parse(t) < Date.parse(oldest))) oldest = t;
+  });
+  const body = { usernames: users };
+  if (oldest) body.since_iso = oldest;
+  catChecking = true;
+  render();
+  try {
+    const r = await fetch("/api/check", {
+      method: "POST",
+      headers: {"Content-Type": "application/json"},
+      body: JSON.stringify(body)
+    });
+    if (!r.ok) throw new Error("check");
+    const res = await r.json();
+    toast(res.errors > 0 ? "بررسی انجام شد ولی بعضی پیج‌ها بررسی نشدند." : "بررسی این دسته تمام شد.");
+    await loadStatus();
+  } catch {
+    toast("بررسی این دسته انجام نشد.");
+  } finally {
+    catChecking = false;
+    render();
+  }
+}
+catBar.addEventListener("click", (e) => {
+  if (e.target.closest("#catCheckBtn")) checkCategory();
+});
 checkBtn.addEventListener("click", async () => {
   checkBtn.disabled = true; checkBtn.textContent = "در حال بررسی…";
   try {
@@ -212,7 +271,8 @@ checkBtn.addEventListener("click", async () => {
       body: JSON.stringify(body)
     });
     if (!r.ok) throw new Error("check");
-    toast("بررسی تمام شد؛ وضعیت فهرست به‌روز شد.");
+    const res = await r.json();
+    toast(res.errors > 0 ? "بررسی انجام شد ولی بعضی پیج‌ها بررسی نشدند." : "بررسی تمام شد؛ وضعیت فهرست به‌روز شد.");
     await loadStatus();
   } catch {
     toast("بررسی انجام نشد. ممکن است اینستاگرام درخواست را محدود کرده باشد.");
