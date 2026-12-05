@@ -1,6 +1,8 @@
 (function () {
   var SNAP_KEY = "didban_snap_v1";
   var THUMB_PREFIX = "didban_thumb_";
+  var READ_KEY = "didban_read_v1";
+  var DEL_KEY = "didban_del_v1";
 
   function load() {
     try {
@@ -40,6 +42,76 @@
     img.src = latest.thumb_url;
   }
 
+  // ---- read / deleted state (kept on the phone) ----
+  function readMap() {
+    try { return JSON.parse(localStorage.getItem(READ_KEY) || "{}") || {}; } catch (e) { return {}; }
+  }
+  function writeMap(m) {
+    try { localStorage.setItem(READ_KEY, JSON.stringify(m)); } catch (e) {}
+  }
+  function markRead(username, latest) {
+    var m = readMap();
+    var prev = m[username];
+    var t = ts(latest);
+    if (!(prev >= t)) m[username] = t;
+    writeMap(m);
+    return prev;
+  }
+  function setRead(username, value) {
+    var m = readMap();
+    if (value === undefined) delete m[username]; else m[username] = value;
+    writeMap(m);
+  }
+  function deletedList() {
+    try {
+      var a = JSON.parse(localStorage.getItem(DEL_KEY) || "[]");
+      return Array.isArray(a) ? a : [];
+    } catch (e) { return []; }
+  }
+  function saveDeleted(a) {
+    try { localStorage.setItem(DEL_KEY, JSON.stringify(a)); } catch (e) {}
+  }
+  function isDeleted(sc) { return deletedList().indexOf(sc) >= 0; }
+  function deletePost(sc) {
+    var a = deletedList();
+    if (a.indexOf(sc) < 0) a.push(sc);
+    saveDeleted(a);
+  }
+  function restorePost(sc) {
+    saveDeleted(deletedList().filter(function (x) { return x !== sc; }));
+  }
+  // Keep only deleted posts that are still some page's latest post.
+  function pruneDeleted(accounts) {
+    var cur = {};
+    accounts.forEach(function (a) { if (a.latest && a.latest.shortcode) cur[a.latest.shortcode] = true; });
+    saveDeleted(deletedList().filter(function (x) { return cur[x]; }));
+  }
+
+  // ---- toast (optionally with an undo button) ----
+  var toastTimer = null;
+  function toast(message, onUndo) {
+    var el = document.getElementById("toast");
+    if (!el) return;
+    clearTimeout(toastTimer);
+    el.textContent = message;
+    el.classList.remove("act");
+    if (onUndo) {
+      var b = document.createElement("button");
+      b.type = "button";
+      b.className = "toast-act";
+      b.textContent = "بازگردانی";
+      b.onclick = function () {
+        clearTimeout(toastTimer);
+        el.classList.remove("show", "act");
+        onUndo();
+      };
+      el.appendChild(b);
+      el.classList.add("act");
+    }
+    el.classList.add("show");
+    toastTimer = setTimeout(function () { el.classList.remove("show", "act"); }, onUndo ? 5000 : 3000);
+  }
+
   // Merge the server answer with what this phone remembers, so a wiped server
   // never makes the latest-post info disappear.
   function merge(data) {
@@ -68,6 +140,7 @@
     else data.last_check = next.last_check;
 
     save(next);
+    pruneDeleted(data.accounts);
 
     try {
       for (var i = localStorage.length - 1; i >= 0; i--) {
@@ -82,7 +155,14 @@
 
   window.Didban = {
     merge: merge,
-    lastCheck: function () { return load().last_check; }
+    lastCheck: function () { return load().last_check; },
+    readMap: readMap,
+    markRead: markRead,
+    setRead: setRead,
+    isDeleted: isDeleted,
+    deletePost: deletePost,
+    restorePost: restorePost,
+    toast: toast
   };
 })();
-  
+                                        
