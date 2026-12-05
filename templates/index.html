@@ -11,7 +11,7 @@
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Vazirmatn:wght@400;600;800&display=swap" rel="stylesheet">
   <link rel="stylesheet" href="/static/style.css?v=2">
-  <link rel="stylesheet" href="/static/cats.css?v=3">
+  <link rel="stylesheet" href="/static/cats.css?v=4">
   <title>دیدبان اینستاگرام</title>
 </head>
 <body data-swipe-right="/explore">
@@ -32,7 +32,10 @@
         <p id="lastCheck">هنوز بررسی‌ای ثبت نشده</p>
         <p id="elapsed" style="margin-top:5px;color:var(--blue);font-size:12px;font-weight:700"></p>
       </div>
-      <button id="checkBtn" class="primary" type="button">بررسی دوباره</button>
+      <div class="sum-actions">
+        <button id="checkBtn" class="primary" type="button">بررسی دوباره</button>
+        <button id="cancelBtn" class="ghost hidden" type="button">لغو</button>
+      </div>
     </section>
 
     <div class="legend">
@@ -57,9 +60,9 @@
     <a href="/explore" aria-label="آخرین پست‌ها"></a>
   </nav>
   <div id="toast" class="toast" role="status"></div>
-  <script src="/static/cache.js?v=1"></script>
-  <script src="/static/app.js?v=6"></script>
+  <script src="/static/cache.js?v=2"></script>
+  <script src="/static/tiles.js?v=1"></script>
+  <script src="/static/app.js?v=7"></script>
   <script src="/static/swipe.js?v=2"></script>
 </body>
-  </html>
-  
+</html>
