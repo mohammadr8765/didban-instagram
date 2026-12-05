@@ -9,6 +9,7 @@
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Vazirmatn:wght@400;600;800&display=swap" rel="stylesheet">
   <link rel="stylesheet" href="/static/style.css?v=2">
+  <link rel="stylesheet" href="/static/cats.css?v=4">
   <title>آخرین پست‌ها | دیدبان اینستاگرام</title>
   <style>
     .head{margin:2px 2px 16px}
@@ -49,69 +50,41 @@
       <p>تازه‌ترین پست هر پیج، به ترتیب زمان</p>
     </header>
     <section id="grid" class="grid" aria-live="polite"></section>
-    <p id="note" class="note">در حال بارگذاری…</p>
+    <div id="note"><p class="note">در حال بارگذاری…</p></div>
   </main>
 
+  <div id="toast" class="toast" role="status"></div>
+  <script src="/static/cache.js?v=2"></script>
+  <script src="/static/tiles.js?v=1"></script>
   <nav class="pager" aria-label="صفحه‌ها">
     <a href="/" aria-label="پیج‌ها"></a>
     <a class="on" href="/explore" aria-label="آخرین پست‌ها"></a>
   </nav>
   <script>
     const $ = (s) => document.querySelector(s);
-    function esc(s) {
-      return String(s ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
-    }
-    function typeLabel(t) {
-      const x = String(t || "").toLowerCase();
-      if (x === "video") return "ویدیو";
-      if (x === "sidecar") return "آلبوم";
-      return "";
-    }
-    function loadRead() {
-      try { return JSON.parse(localStorage.getItem("didban_read_v1") || "{}") || {}; } catch { return {}; }
-    }
-    function ts(a) {
-      const t = a.latest && a.latest.date_utc ? Date.parse(a.latest.date_utc) : NaN;
-      return Number.isNaN(t) ? 0 : t;
+    let accounts = [];
+    function render() {
+      const r = Tiles.build(accounts);
+      $("#grid").innerHTML = r.html;
+      const empty = r.count ? "" : '<p class="note">هنوز پستی ثبت نشده. بعد از اینکه پیج‌ها پست جدید بذارن اینجا نشون داده می‌شه.</p>';
+      $("#note").innerHTML = empty + Tiles.notes(r);
     }
     async function load() {
       try {
         const r = await fetch("/api/status", {cache: "no-store"});
         if (!r.ok) throw new Error("status");
         const data = await r.json();
-        if (window.Didban) Didban.merge(data);
-        const readMap = loadRead();
-        const withPost = data.accounts
-          .filter(a => a.latest && a.latest.url)
-          .sort((a, b) => String(b.latest.date_utc || "").localeCompare(String(a.latest.date_utc || "")));
-        const missing = data.accounts.length - withPost.length;
-        $("#grid").innerHTML = withPost.map(a => {
-          const l = a.latest;
-          const badge = typeLabel(l.typename);
-          const isNew = readMap[a.username] !== undefined && ts(a) > readMap[a.username];
-          const src = l.thumb_data || l.thumb_url;
-          const thumb = src
-            ? `<img class="thumb" src="${esc(src)}" alt="" loading="lazy" onerror="this.remove()">`
-            : "";
-          return `<a class="tile" href="${esc(l.url)}" target="_blank" rel="noopener noreferrer" title="${esc(l.caption || "")}">
-            <div class="ph">${esc((a.username || "?").charAt(0).toUpperCase())}</div>
-            ${thumb}
-            ${isNew ? '<span class="dot"></span>' : ""}
-            ${badge ? `<span class="badge">${badge}</span>` : ""}
-            <div class="shade">@${esc(a.username)}</div>
-          </a>`;
-        }).join("");
-        const parts = [];
-        if (!withPost.length) parts.push("هنوز پستی ثبت نشده. بعد از اینکه پیج‌ها پست جدید بذارن اینجا نشون داده می‌شه.");
-        if (missing > 0 && withPost.length) parts.push(missing + " پیج هنوز پست جدیدی نداشتن و اینجا نیستن.");
-        $("#note").textContent = parts.join(" ");
+        Didban.merge(data);
+        accounts = data.accounts;
+        render();
       } catch (e) {
-        $("#note").textContent = "به سرور وصل نشدیم.";
+        $("#note").innerHTML = '<p class="note">به سرور وصل نشدیم.</p>';
       }
     }
+    Tiles.bind($("#grid"), () => accounts, render);
+    Tiles.bind($("#note"), () => accounts, render);
     load();
   </script>
-  <script src="/static/cache.js?v=1"></script>
   <script src="/static/swipe.js?v=2"></script>
 </body>
 </html>
